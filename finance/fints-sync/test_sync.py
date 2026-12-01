@@ -53,3 +53,21 @@ def test_rejected_login_pauses_bank_but_network_error_does_not(tmp_path, monkeyp
     assert calls == ["spk", "ing", "ing"]  # spk is not retried, ing is
     assert (tmp_path / "paused-spk").exists()
     assert not (tmp_path / "last_success").exists()
+
+
+def test_hanseatic_rows():
+    from sync import hanseatic_rows
+    txs = [
+        {"amount": -23.9, "date": "03.11.2026", "transactionDate": "01.11.2026", "recipientName": "REWE",
+         "description": "REWE Markt Regensburg", "transactionId": "T1", "booked": True},
+        {"amount": -5.0, "date": "04.11.2026", "description": "Reservierung", "transactionId": "T2", "booked": False},
+        {"amount": 150.0, "date": "05.11.2026", "description": "Zahlung danke", "transactionTime": "10:00"},
+    ]
+    rows = hanseatic_rows(txs)
+    assert len(rows) == 2  # the reservation is skipped
+    assert rows[0]["date"] == "2026-11-01"  # purchase date, not booking date
+    assert rows[0]["amount"] == -2390
+    assert rows[0]["payee_name"] == "REWE"
+    assert rows[0]["imported_id"] == "hanseatic:T1:-23.9"
+    assert rows[1]["amount"] == 15000 and rows[1]["payee_name"] == "Zahlung danke"
+    assert rows[1]["imported_id"] == hanseatic_rows([txs[2]])[0]["imported_id"]  # fallback id is stable
