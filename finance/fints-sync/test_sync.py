@@ -30,3 +30,26 @@ def test_camt_purpose_list_and_missing_name():
     row = to_actual([tx("-1", purpose=["Zeile 1", None, "Zeile 2"], name=None)])[0]
     assert row["notes"] == "Zeile 1 Zeile 2"
     assert row["payee_name"] == "Unknown"
+
+
+def test_rejected_login_pauses_bank_but_network_error_does_not(tmp_path, monkeypatch):
+    import json
+    import sync
+    from fints.exceptions import FinTSClientError, FinTSConnectionError
+    (tmp_path / "banks.json").write_text(json.dumps({"banks": [{"name": "spk"}, {"name": "ing"}]}))
+    monkeypatch.setattr(sync, "DATA", tmp_path)
+    monkeypatch.setattr(sync, "actual", lambda *a, **k: {})
+    monkeypatch.setattr(sync, "notify", lambda msg: None)
+    errors = {"spk": FinTSClientError("rejected"), "ing": FinTSConnectionError("timeout")}
+    calls = []
+
+    def fake_sync(bank):
+        calls.append(bank["name"])
+        raise errors[bank["name"]]
+
+    monkeypatch.setattr(sync, "sync_bank", fake_sync)
+    sync.run_once()
+    sync.run_once()
+    assert calls == ["spk", "ing", "ing"]  # spk is not retried, ing is
+    assert (tmp_path / "paused-spk").exists()
+    assert not (tmp_path / "last_success").exists()

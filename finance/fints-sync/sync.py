@@ -10,6 +10,7 @@ Config lives in /data/banks.json (rendered by ansible, contains PINs):
 import datetime
 import hashlib
 import json
+import logging
 import os
 import sys
 import time
@@ -146,15 +147,29 @@ def sync_bank(bank, interactive=False):
     return imported
 
 
+def paused(bank):
+    return DATA / f"paused-{bank['name']}"
+
+
 def run_once():
+    from fints.exceptions import FinTSConnectionError
     banks = json.loads((DATA / "banks.json").read_text())["banks"]
     ok = True
     for bank in banks:
+        if paused(bank).exists():
+            ok = False
+            print(f"{bank['name']}: paused after a failed login, run setup", flush=True)
+            continue
         try:
             print(f"{bank['name']}: {sync_bank(bank)} new transactions", flush=True)
         except Exception as e:  # one broken bank must not stop the others
             ok = False
-            notify(f"{bank['name']} failed: {e}")
+            if isinstance(e, (FinTSConnectionError, requests.RequestException)):
+                notify(f"{bank['name']} failed, retrying next run: {e}")
+            else:
+                # Retrying a rejected login every few hours locks the bank access (3 wrong PINs).
+                paused(bank).write_text(str(e))
+                notify(f"{bank['name']} failed and is paused until `sync.py setup` succeeds: {e}")
     try:
         # Accounts linked in Actual's own bank sync (Hanseatic through Enable Banking).
         actual("POST", "/accounts/banksync")
@@ -167,6 +182,8 @@ def run_once():
 
 
 def main():
+    # python-fints logs the bank's own response codes and texts; its exceptions often hide them.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     # FINTS_PRODUCT_ID is not required here: until it arrives, FinTS banks fail one by one
     # (and say so) while Actual's own bank sync still runs.
     if not (SYNC_ID and API_KEY):
@@ -178,6 +195,7 @@ def main():
         for bank in json.loads((DATA / "banks.json").read_text())["banks"]:
             print(f"== {bank['name']}")
             print(f"{sync_bank(bank, interactive=True)} new transactions")
+            paused(bank).unlink(missing_ok=True)
         return
     while True:
         run_once()
