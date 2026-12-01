@@ -173,7 +173,7 @@ def sync_hanseatic(bank, interactive):
     def post_token(data, headers):
         r = s.post(f"{base}/token", data=data, headers=headers, timeout=30)
         if r.status_code != 200:
-            raise RuntimeError(f"{bank['name']}: login rejected (HTTP {r.status_code})")
+            raise RuntimeError(f"{bank['name']}: login rejected (HTTP {r.status_code}): {r.text[:300]}")
         return r.json()
 
     generic = post_token({"grant_type": "client_credentials", "client_id": cfg["NORTHLAYER_CLIENT_KEY"],
