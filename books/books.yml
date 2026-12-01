@@ -95,11 +95,20 @@ services:
       - "traefik.docker.network=external"
       - "traefik.http.routers.cwa.rule=Host(`${HOST_CWA}`)"
       - "traefik.http.routers.cwa.entrypoints=tunnel"
-      # No chain-sso: CWA has its own OIDC login, and OPDS readers authenticate
-      # with basic auth, which a forward-auth redirect would break.
+      # No chain-sso: CWA has its own OIDC login.
       - "traefik.http.routers.cwa.middlewares=chain-public@file"
-      # Tailnet route for uploads over Cloudflare's 100 MB request body cap.
-      # OIDC works here too: the callback follows the request host.
+      # OPDS and its calibre-companion endpoint take HTTP basic auth
+      # (cps/opds.py), so they are not served on the public hostname: OPDS
+      # readers use the tailnet route below. /kosync would too, but CWA's sync
+      # is disabled in favour of bookbridge. The longer rule outranks the cwa
+      # router. noop behind chain-public, like the websecure catchall, so
+      # probes are still logged and seen by CrowdSec.
+      - "traefik.http.routers.cwa-opds-block.rule=Host(`${HOST_CWA}`) && (PathPrefix(`/opds`) || PathPrefix(`/ajax/book/`))"
+      - "traefik.http.routers.cwa-opds-block.entrypoints=tunnel"
+      - "traefik.http.routers.cwa-opds-block.service=noop@internal"
+      - "traefik.http.routers.cwa-opds-block.middlewares=chain-public@file"
+      # Tailnet route for OPDS and for uploads over Cloudflare's 100 MB request
+      # body cap. OIDC works here too: the callback follows the request host.
       - "traefik.http.routers.cwa-int.rule=Host(`books.${INTERNAL_DOMAIN}`)"
       - "traefik.http.routers.cwa-int.entrypoints=websecure"
       - "traefik.http.routers.cwa-int.middlewares=chain-public@file"
