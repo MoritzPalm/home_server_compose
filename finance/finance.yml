@@ -1,0 +1,88 @@
+services:
+  # Budget and ledger. Budgets live as files under /data, backed up with CONFIG_PATH.
+  # Hanseatic is linked through Actual's own Enable Banking bank sync (set up in the UI).
+  actual:
+    image: actualbudget/actual-server:26.11.0@sha256:06cf186569cf58d93e12659ff1a517b65b5b0ebee7050a3991d4bd8a1d398da6
+    container_name: actual
+    hostname: actual
+    environment:
+      - TZ=${TZ:-Europe/Berlin}
+    volumes:
+      - ${CONFIG_PATH}/actual:/data
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    labels:
+      - "homepage.group=Finance"
+      - "homepage.name=Actual"
+      - "homepage.icon=actual-budget"
+      - "homepage.href=https://actual.${INTERNAL_DOMAIN}"
+      - "homepage.description=Budget"
+      - "traefik.enable=true"
+      - "traefik.docker.network=external"
+      - "traefik.http.routers.actual.rule=Host(`actual.${INTERNAL_DOMAIN}`)"
+      - "traefik.http.routers.actual.entrypoints=websecure"
+      # Bank data: authentik in front of Actual's own password, internal hostname only.
+      - "traefik.http.routers.actual.middlewares=chain-sso@file"
+      - "traefik.http.services.actual.loadbalancer.server.port=5006"
+    networks:
+      - default
+      - external
+
+  # REST wrapper around Actual's Node API, so fints-sync can stay Python. Its version
+  # must track actual-server's; renovate.json groups the two.
+  actual-http-api:
+    image: jhonderson/actual-http-api:26.11.0@sha256:290855b41448da1fb0a61b075ddd681c9d9d6b658c74c5f1c7c5a5b928dfcffb
+    container_name: actual-http-api
+    hostname: actual-http-api
+    # No published port and no Traefik: reachable only from this stack's network.
+    environment:
+      - NODE_ENV=production
+      - ACTUAL_SERVER_URL=http://actual:5006/
+      - ACTUAL_SERVER_PASSWORD=${ACTUAL_SERVER_PASSWORD}
+      - API_KEY=${ACTUAL_API_KEY}
+    depends_on:
+      - actual
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - default
+
+  # Own code (./fints-sync): FinTS banks into Actual every few hours, plus a trigger
+  # for Actual's bank sync. TAN prompts and failures go to Discord.
+  fints-sync:
+    build: ./fints-sync
+    image: fints-sync:local
+    container_name: fints-sync
+    hostname: fints-sync
+    environment:
+      - ACTUAL_API_URL=http://actual-http-api:5007/v1
+      - ACTUAL_API_KEY=${ACTUAL_API_KEY}
+      - ACTUAL_SYNC_ID=${ACTUAL_SYNC_ID}
+      - FINTS_PRODUCT_ID=${FINTS_PRODUCT_ID}
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL}
+      - TZ=${TZ:-Europe/Berlin}
+    volumes:
+      # banks.json (PINs, rendered by ansible) and the per-bank FinTS client state.
+      - ${CONFIG_PATH}/fints-sync:/data
+    depends_on:
+      - actual-http-api
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Unhealthy after 26h without a fully successful run; ContainerUnhealthy alerts on it.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/data/last_success') > 26*3600)"]
+      interval: 30m
+      timeout: 10s
+      start_period: 15m
+    restart: unless-stopped
+    networks:
+      - default
+
+networks:
+  default:
+  external:
+    external: true

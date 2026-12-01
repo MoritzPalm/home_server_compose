@@ -86,6 +86,14 @@
       ],
       "automerge": false,
       "addLabels": ["update/review"]
+    },
+    {
+      "description": "Finance stack. actual-http-api embeds Actual's Node API, which must match the server's version, so the two move in one PR. Never auto-merged: the budget file is migrated on start.",
+      "matchManagers": ["docker-compose"],
+      "matchPackageNames": ["actualbudget/actual-server", "jhonderson/actual-http-api"],
+      "groupName": "actual",
+      "automerge": false,
+      "addLabels": ["update/review"]
     }
   ]
 }
