@@ -284,7 +284,7 @@ services:
   # keeps myanonamouse/torrentleech torrents force-resumed (bypassing queueing limits)
   # so seeding points/ratio keep accruing even once qbittorrent's queueing is enabled
   qbit-force-seed:
-    image: python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+    image: python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
     container_name: qbit-force-seed
     depends_on:
       gluetun:
