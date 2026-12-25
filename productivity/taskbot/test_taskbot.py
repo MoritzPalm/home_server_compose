@@ -79,3 +79,35 @@ def test_special_folder_finds_flagged_names():
     assert taskbot.special_folder(imap, r"\Sent", "Sent") == '"Gesendete Objekte"'
     assert taskbot.special_folder(imap, r"\Drafts", "Drafts") == "Entw&APw-rfe"
     assert taskbot.special_folder(imap, r"\Junk", "Spam") == "Spam"
+
+
+def test_busy_lines_keep_timed_busy_events_only():
+    import datetime
+    import icalendar
+    utc = datetime.timezone.utc
+
+    def ev(start, end=None, transp=None):
+        e = icalendar.Event()
+        e.add("dtstart", start)
+        if end:
+            e.add("dtend", end)
+        if transp:
+            e.add("transp", transp)
+        return e
+
+    events = [
+        ev(datetime.datetime(2027, 1, 5, 13, 0, tzinfo=utc), datetime.datetime(2027, 1, 5, 14, 30, tzinfo=utc)),
+        ev(datetime.datetime(2027, 1, 4, 8, 0, tzinfo=utc)),  # no end: one hour
+        ev(datetime.date(2027, 1, 4), datetime.date(2027, 1, 5)),  # all day: birthday, holiday
+        ev(datetime.datetime(2027, 1, 6, 9, 0, tzinfo=utc), transp="TRANSPARENT"),
+    ]
+    assert taskbot.busy_lines(events) == ["Mon 2027-01-04 09:00-10:00", "Tue 2027-01-05 14:00-15:30"]
+
+
+def test_event_times():
+    import datetime
+    a = taskbot.Appointment(title="Prüfung", date="2027-02-10", start_time="10:00", end_time=None, location="")
+    assert taskbot.event_times(a) == (datetime.datetime(2027, 2, 10, 9, 0, tzinfo=datetime.timezone.utc),
+                                      datetime.datetime(2027, 2, 10, 10, 0, tzinfo=datetime.timezone.utc))
+    a.start_time, a.end_time = None, None
+    assert taskbot.event_times(a) == (datetime.date(2027, 2, 10), datetime.date(2027, 2, 11))

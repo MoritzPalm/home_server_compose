@@ -6,6 +6,9 @@ inbox message whether it asks the mailbox owner to do something (-> a task in Vi
 whether it wants an answer (-> a draft in that mailbox's Drafts, written from what the owner sent that
 person before). Nothing is ever sent.
 
+With iCloud credentials set, appointments a mail fixes become events in a separate calendar
+("Assistant"), and drafts that discuss dates see when the owner is busy (times only, no titles).
+
 State lives in /data/taskbot.db; /data/style.md is a short description of how the owner writes,
 generated once from the Sent folders and safe to edit by hand.
 """
@@ -20,11 +23,13 @@ import re
 import sqlite3
 import ssl
 import time
+import uuid
 from email.message import EmailMessage
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import anthropic
+import caldav
 import requests
 from pydantic import BaseModel
 
@@ -32,6 +37,11 @@ DATA = Path(os.environ.get("DATA_DIR", "/data"))
 VIKUNJA_URL = os.environ.get("VIKUNJA_URL", "http://vikunja:3456/api/v1")
 VIKUNJA_TOKEN = os.environ.get("VIKUNJA_TOKEN", "")
 VIKUNJA_PROJECT_ID = int(os.environ.get("VIKUNJA_PROJECT_ID", "1"))
+ICLOUD_USER = os.environ.get("ICLOUD_USER", "")
+ICLOUD_PASSWORD = os.environ.get("ICLOUD_APP_PASSWORD", "")
+CALDAV_URL = os.environ.get("CALDAV_URL", "https://caldav.icloud.com")
+CALENDAR_NAME = os.environ.get("CALENDAR_NAME", "Assistant")
+BUSY_DAYS = 14  # days ahead whose busy times a scheduling draft sees
 MODEL = os.environ.get("TASKBOT_MODEL", "claude-opus-5-5")
 WEBHOOK = os.environ.get("DISCORD_WEBHOOK_URL", "")
 INTERVAL = int(os.environ.get("POLL_MINUTES", "5")) * 60
@@ -65,12 +75,22 @@ claude = anthropic.Anthropic()
 LLM_OPTS = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
 
 
+class Appointment(BaseModel):
+    title: str
+    date: str
+    start_time: str | None
+    end_time: str | None
+    location: str
+
+
 class Triage(BaseModel):
     is_request: bool
     title: str
     details: str
     due_date: str | None
     needs_reply: bool
+    appointment: Appointment | None
+    dates: list[str]
 
 
 TRIAGE_PROMPT = """You sort the mailbox owner's incoming email. Decide two things:
@@ -83,12 +103,20 @@ needs_reply: would a person normally answer this mail? Automated mail never need
 For a request, title is a short imperative task in the mail's language ("Send Anna the slides"), \
 details are one or two sentences with what exactly is wanted, and due_date is YYYY-MM-DD only \
 when the mail states or clearly implies a deadline, else null. When it is not a request, \
-title and details are empty strings."""
+title and details are empty strings.
+
+appointment: only when the mail fixes or confirms a specific day for something the owner \
+attends (meeting, exam, call, visit), not for proposals still to be agreed and not for \
+deadlines. date is YYYY-MM-DD, start_time and end_time are HH:MM local time or null (no time \
+means all day), title is short and in the mail's language, location may be empty. Else null.
+dates: every day (YYYY-MM-DD) the mail proposes or asks about for scheduling; empty if none."""
 
 DRAFT_PROMPT = """You draft email replies for the mailbox owner. Write only the reply body, \
 in the language of the incoming mail, matching the owner's tone, length, greeting and \
 sign-off as shown in the style notes and examples. Never invent facts, dates or commitments: \
-where the owner must decide or fill something in, write [in brackets] what is needed."""
+where the owner must decide or fill something in, write [in brackets] what is needed. When the \
+owner's busy times are given, propose or accept only times outside them; still leave the final \
+choice to the owner in [brackets] if several fit."""
 
 STYLE_PROMPT = """Describe in at most ten short bullet points how this person writes email: \
 languages and when each is used, formality per kind of recipient, typical length, greetings, \
@@ -262,14 +290,14 @@ def mail_for_prompt(msg):
 
 
 def triage(msg):
-    today = datetime.datetime.now(TZ).date().isoformat()
+    today = datetime.datetime.now(TZ).date()
     r = claude.beta.messages.parse(
         model=MODEL,
         max_tokens=4000,
         system=TRIAGE_PROMPT,
         output_config={"effort": "low"},
         output_format=Triage,
-        messages=[{"role": "user", "content": f"Today is {today}.\n\n{mail_for_prompt(msg)}"}],
+        messages=[{"role": "user", "content": f"Today is {today:%A} {today}.\n\n{mail_for_prompt(msg)}"}],
         **LLM_OPTS,
     )
     return None if r.stop_reason == "refusal" else r.parsed_output
@@ -294,12 +322,13 @@ def style_note(db):
     return path.read_text()
 
 
-def draft(db, msg):
+def draft(db, msg, busy=""):
     sender = address(msg["Reply-To"] or msg["From"])
     rows = db.execute(
         "select body from sent where recipient = ? order by rowid desc limit ?", (sender, EXAMPLES)
     ).fetchall() or db.execute("select body from sent order by rowid desc limit ?", (EXAMPLES,)).fetchall()
     examples = "\n\n".join(f"<example>\n{b}\n</example>" for (b,) in rows)
+    busy = f"<owner_busy>\n{busy}\n</owner_busy>\n\n" if busy else ""
     r = claude.beta.messages.create(
         model=MODEL,
         max_tokens=8000,
@@ -308,7 +337,7 @@ def draft(db, msg):
         messages=[{
             "role": "user",
             "content": f"<style_notes>\n{style_note(db)}\n</style_notes>\n\n"
-                       f"<owner_examples>\n{examples}\n</owner_examples>\n\n"
+                       f"<owner_examples>\n{examples}\n</owner_examples>\n\n{busy}"
                        f"<incoming>\n{mail_for_prompt(msg)}\n</incoming>",
         }],
         **LLM_OPTS,
@@ -318,9 +347,89 @@ def draft(db, msg):
     return "".join(b.text for b in r.content if b.type == "text").strip() or None
 
 
+# --- calendar -------------------------------------------------------------------------------
+
+def event_calendars():
+    principal = caldav.DAVClient(
+        url=CALDAV_URL, username=ICLOUD_USER, password=ICLOUD_PASSWORD, timeout=30
+    ).principal()
+    return principal, [c for c in principal.calendars() if "VEVENT" in c.get_supported_components()]
+
+
+def busy_lines(events):
+    """Busy timed events as sorted local 'Mon 2027-01-04 09:00-10:30' lines. All-day events and
+    those marked free are left out: they are mostly birthdays, holidays and reminders."""
+    spans = set()
+    for ev in events:
+        start, end = ev.get("dtstart"), ev.get("dtend")
+        if start is None or not isinstance(start.dt, datetime.datetime):
+            continue
+        if str(ev.get("transp", "OPAQUE")).upper() == "TRANSPARENT":
+            continue
+        s = start.dt.astimezone(TZ)
+        e = end.dt.astimezone(TZ) if end is not None else s + datetime.timedelta(hours=1)
+        spans.add((s, e))
+    return [f"{s:%a %Y-%m-%d %H:%M}-{e:%H:%M}" for s, e in sorted(spans)]
+
+
+def busy_times(days):
+    """Busy times over the next BUSY_DAYS days and on each mentioned day, or '' on failure."""
+    today = datetime.datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    ranges = [(today, today + datetime.timedelta(days=BUSY_DAYS))]
+    for d in days:
+        try:
+            start = datetime.datetime.combine(datetime.date.fromisoformat(d), datetime.time(), TZ)
+        except ValueError:
+            continue
+        if not ranges[0][0] <= start < ranges[0][1]:
+            ranges.append((start, start + datetime.timedelta(days=1)))
+    try:
+        _, cals = event_calendars()
+        events = [r.component for c in cals for a, b in ranges
+                  for r in c.search(start=a, end=b, event=True, expand=True)]
+    except Exception as e:  # the calendar is a hint for drafts, never a reason to stop
+        log(f"busy lookup failed: {type(e).__name__}: {e}")
+        return ""
+    return "\n".join(busy_lines(events)) or "nothing booked"
+
+
+def event_times(a):
+    """(start, end) for an appointment: UTC datetimes, or dates for an all-day event."""
+    day = datetime.date.fromisoformat(a.date)
+    if not a.start_time:
+        return day, day + datetime.timedelta(days=1)
+    start = datetime.datetime.combine(day, datetime.time.fromisoformat(a.start_time), TZ)
+    end = (datetime.datetime.combine(day, datetime.time.fromisoformat(a.end_time), TZ)
+           if a.end_time else start + datetime.timedelta(hours=1))
+    if end <= start:
+        end = start + datetime.timedelta(hours=1)
+    return start.astimezone(datetime.timezone.utc), end.astimezone(datetime.timezone.utc)
+
+
+def add_appointment(a, msg):
+    """Event in the assistant calendar, without attendees so nobody gets an invitation.
+    Returns a short description, or None when it could not be saved."""
+    try:
+        start, end = event_times(a)
+        principal, cals = event_calendars()
+        cal = next((c for c in cals if c.get_display_name() == CALENDAR_NAME), None)
+        if cal is None:
+            cal = principal.make_calendar(name=CALENDAR_NAME, supported_calendar_component_set=["VEVENT"])
+        # One event per mail, so a retried run overwrites instead of duplicating.
+        uid = f"{uuid.uuid5(uuid.NAMESPACE_URL, str(msg['Message-ID'] or msg['Subject']))}@taskbot"
+        cal.add_event(
+            uid=uid, summary=a.title, location=a.location, dtstart=start, dtend=end,
+            description=f"From {msg['From']}: {msg['Subject']}\nAdded by taskbot, check the mail.",
+        )
+    except Exception as e:  # a lost event is reported, it must not hold up the mail
+        notify(f"could not add event '{a.title}' on {a.date}: {type(e).__name__}: {e}")
+        return None
+    return f"{a.title}, {a.date}" + (f" {a.start_time}" if a.start_time else "")
+
+
 # --- Vikunja --------------------------------------------------------------------------------
 
-def create_task(t, msg, drafted, acct):
+def create_task(t, msg, drafted, acct, event):
     lines = [
         f"<p>{html.escape(t.details)}</p>",
         f"<p>From {html.escape(str(msg['From']))}, {html.escape(str(msg['Date']))}<br>"
@@ -328,6 +437,8 @@ def create_task(t, msg, drafted, acct):
     ]
     if drafted:
         lines.append(f"<p>A reply draft is in the {acct['name']} Drafts folder.</p>")
+    if event:
+        lines.append(f"<p>In the {html.escape(CALENDAR_NAME)} calendar: {html.escape(event)}</p>")
     body = {"title": t.title, "description": "".join(lines)}
     if due := due_iso(t.due_date):
         body["due_date"] = due
@@ -350,18 +461,22 @@ def handle(imap, db, msg, acct):
     if t is None:
         notify(f"{tag} could not sort mail '{msg['Subject']}' from {address(msg['From'])}; skipped")
         return
+    calendar = bool(ICLOUD_USER and ICLOUD_PASSWORD)
+    event = add_appointment(t.appointment, msg) if calendar and t.appointment else None
     drafted = False
     if t.needs_reply and address(msg["From"]) not in OWN_ADDRESSES:
-        if body := draft(db, msg):
+        busy = busy_times(t.dates) if calendar and t.dates else ""
+        if body := draft(db, msg, busy):
             imap.append(special_folder(imap, r"\Drafts", "Drafts"), r"(\Draft \Seen)",
                         imaplib.Time2Internaldate(time.time()),
                         build_draft(msg, body, acct["address"]).as_bytes())
             drafted = True
+    extras = (", draft saved" if drafted else "") + (f", event: {event}" if event else "")
     if t.is_request:
-        create_task(t, msg, drafted, acct)
-        notify(f"{tag} task: {t.title} (from {address(msg['From'])})" + (", draft saved" if drafted else ""))
-    elif drafted:
-        notify(f"{tag} draft saved: {msg['Subject']}")
+        create_task(t, msg, drafted, acct, event)
+        notify(f"{tag} task: {t.title} (from {address(msg['From'])}){extras}")
+    elif drafted or event:
+        notify(f"{tag} {msg['Subject']}: {extras.lstrip(', ')}")
 
 
 # Outages and config errors: stop this run and retry the same mail next time.
