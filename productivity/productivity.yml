@@ -56,6 +56,65 @@ services:
       interval: 2s
       start_period: 30s
 
+  # IMAP/SMTP gateway to the Proton account. No published ports: only taskbot
+  # reaches it, over this stack's network. First login is interactive, see
+  # roles/productivity/tasks/main.yml.
+  protonmail-bridge:
+    image: dancwilliams/protonmail-bridge:v3.27.3@sha256:89b7766091750279391560eb4cd0211acf221af7d4c3237814afa6c41782e1bf
+    container_name: protonmail-bridge
+    environment:
+      # Encrypts the keychain holding the Proton session, which is backed up with /root.
+      KEYRING_PASSPHRASE: ${BRIDGE_KEYRING_PASSPHRASE}
+    volumes:
+      # /root must stay /root: the bridge vault records absolute paths.
+      - ${CONFIG_PATH}/protonmail-bridge:/root
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # socat in the image listens on 25 and 143.
+      - NET_BIND_SERVICE
+    restart: unless-stopped
+    networks:
+      - default
+
+  taskbot:
+    build: ./taskbot
+    image: taskbot:local
+    container_name: taskbot
+    environment:
+      - IMAP_USER=${TASKBOT_IMAP_USER}
+      - IMAP_PASSWORD=${TASKBOT_IMAP_PASSWORD}
+      # University mailbox over IMAPS; skipped while the user is empty.
+      - UNI_IMAP_USER=${TASKBOT_UNI_IMAP_USER}
+      - UNI_IMAP_PASSWORD=${TASKBOT_UNI_IMAP_PASSWORD}
+      - UNI_IMAP_ADDRESS=${TASKBOT_UNI_IMAP_ADDRESS}
+      - VIKUNJA_TOKEN=${TASKBOT_VIKUNJA_TOKEN}
+      - VIKUNJA_PROJECT_ID=${TASKBOT_VIKUNJA_PROJECT_ID}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - DISCORD_WEBHOOK_URL=${TASKBOT_DISCORD_WEBHOOK_URL}
+      - TZ=${TZ:-Europe/Berlin}
+    volumes:
+      # taskbot.db (sent-mail style examples, mailbox positions) and style.md.
+      - ${CONFIG_PATH}/taskbot:/data
+    depends_on:
+      - protonmail-bridge
+      - vikunja
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Unhealthy after an hour without a successful mail run; ContainerUnhealthy alerts on it.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/data/last_success') > 3600)"]
+      interval: 5m
+      timeout: 10s
+      start_period: 15m
+    restart: unless-stopped
+    networks:
+      - default
+
 networks:
   default:
   external:
