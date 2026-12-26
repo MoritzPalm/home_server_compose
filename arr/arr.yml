@@ -120,48 +120,6 @@ services:
       - "traefik.http.routers.radarr.middlewares=chain-public@file"
       - "traefik.http.services.radarr.loadbalancer.server.port=7878"
 
-  lidarr:
-    image: linuxserver/lidarr:latest@sha256:60be9a1faad3dfba5a711163fc18526845e2ce7b50b463dd9effae7f766c9beb
-    container_name: lidarr    
-    depends_on:
-      gluetun:
-        condition: service_healthy
-    ports:
-      - ${HOST_IP}:8686:8686
-    environment:
-      - PUID=1000
-      - PGID=1000
-      - UMASK=002
-      - TZ=Europe/Berlin
-    volumes:
-      - ${CONFIG_PATH}/lidarr:/config
-      - ${STORAGE_PATH}:/data # location of media and qbittorrent download folder
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test: [ "CMD", "curl", "--fail", "http://127.0.0.1:8686/ping" ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-    restart: unless-stopped
-    networks:
-      - arr
-      - external
-    labels:
-      - "homepage.group=Arr"
-      - "homepage.name=Lidarr"
-      - "homepage.icon=lidarr"
-      - "homepage.href=https://lidarr.${INTERNAL_DOMAIN}"
-      - "homepage.description=Music"
-      - "traefik.enable=true"
-      - "traefik.docker.network=external"
-      - "traefik.http.routers.lidarr.rule=Host(`lidarr.${INTERNAL_DOMAIN}`)"
-      - "traefik.http.routers.lidarr.entrypoints=websecure"
-      - "traefik.http.routers.lidarr.middlewares=chain-public@file"
-      - "traefik.http.services.lidarr.loadbalancer.server.port=8686"
-
-
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
     container_name: flaresolverr
@@ -460,7 +418,7 @@ services:
     user: 1000:1000
     volumes:
       - ${CONFIG_PATH}/slskd:/app
-      - ${MEDIA_PATH}/music:/music:rw
+      - ${MEDIA_PATH}/music:/music:ro
       - ${SOULSEEK_PATH}:/downloads:rw
     depends_on:
       gluetun:

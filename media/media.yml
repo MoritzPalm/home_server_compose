@@ -52,54 +52,24 @@ services:
       - "homepage.href=http://${HOST_IP}:32401"
       - "homepage.description=Media server"
 
-  soulsync:
-    image: boulderbadgedad/soulsync:3.5.9@sha256:4f9b5a3d39f0585228020045da088098773371582f80e91c5c6ba52ce5036404
-    container_name: soulsync
+  # The only writer to the music library. Imports run by hand:
+  # docker exec -it beets beet import /downloads/complete/<folder>  (-s for single tracks)
+  beets:
+    image: linuxserver/beets:2.15.0@sha256:5f276c6d1622ee0e07c2d232afc0ab28705ae949700b95ffa4b94ef80506da2a
+    container_name: beets
     environment:
       - PUID=1000
       - PGID=1000
-      - FLASK_ENV=production
-      - PYTHONPATH=/app
-      - SOULSYNC_CONFIG_PATH=/app/config/config.json
-      # Set timezone
       - TZ=Europe/Berlin
-    networks:
-      - media_network
-      - external
-    ports:
-      - ${HOST_IP}:8008:8008      # Main web app
-      - ${HOST_IP}:8888:8888      # Spotify OAuth callback
-      - ${HOST_IP}:8889:8889      # Tidal OAuth callback
     volumes:
-      - ${CONFIG_PATH}/soulsync:/app/config
-      - ${LOG_DIR}/soulsync:/app/logs
-      - ${SOULSEEK_PATH}:/app/downloads:rw
-      - ${MEDIA_PATH}/music:/app/Transfer:rw
-      - soulsync_database:/app/data
+      - ${CONFIG_PATH}/beets:/config
+      - ${MEDIA_PATH}/music:/music:rw
+      - ${SOULSEEK_PATH}:/downloads:rw
+      # Source for the migration; drop once music_old is deleted.
+      - ${MEDIA_PATH}/music_old:/music_old:rw
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8008/"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
-    labels:
-      - "homepage.group=Music"
-      - "homepage.name=SoulSync"
-      - "homepage.icon=soulsync"
-      - "homepage.href=https://soulsync.${INTERNAL_DOMAIN}"
-      - "homepage.description=Music sync"
-      # The OAuth callbacks on 8888/8889 stay on the published ports.
-      - "traefik.enable=true"
-      - "traefik.docker.network=external"
-      - "traefik.http.routers.soulsync.rule=Host(`soulsync.${INTERNAL_DOMAIN}`)"
-      - "traefik.http.routers.soulsync.entrypoints=websecure"
-      - "traefik.http.routers.soulsync.middlewares=chain-public@file"
-      - "traefik.http.services.soulsync.loadbalancer.server.port=8008"
 
   multi-scrobbler:
     image: foxxmd/multi-scrobbler:0.18.1@sha256:f5c90df5c84839a443fd8ea36553706690b8a865a6cf6b4c74eb7d9ca47b820d
@@ -365,13 +335,6 @@ services:
 
 volumes:
   model-cache:
-  soulsync_database:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DATABASE_DIR}/soulsync
-
 
 networks:
   # pre-created by the ansible docker role and shared with the arr stack;
