@@ -67,9 +67,23 @@ services:
       - ${SOULSEEK_PATH}:/downloads:rw
       # Source for the migration; drop once music_old is deleted.
       - ${MEDIA_PATH}/music_old:/music_old:rw
+    networks:
+      - external
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    labels:
+      - "homepage.group=Music"
+      - "homepage.name=beets"
+      - "homepage.icon=beets"
+      - "homepage.href=https://beets.${INTERNAL_DOMAIN}"
+      - "homepage.description=Music library"
+      - "traefik.enable=true"
+      - "traefik.docker.network=external"
+      - "traefik.http.routers.beets.rule=Host(`beets.${INTERNAL_DOMAIN}`)"
+      - "traefik.http.routers.beets.entrypoints=websecure"
+      - "traefik.http.routers.beets.middlewares=chain-public@file"
+      - "traefik.http.services.beets.loadbalancer.server.port=8337"
 
   multi-scrobbler:
     image: foxxmd/multi-scrobbler:0.18.1@sha256:f5c90df5c84839a443fd8ea36553706690b8a865a6cf6b4c74eb7d9ca47b820d
