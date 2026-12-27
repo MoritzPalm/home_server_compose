@@ -28,7 +28,7 @@ services:
     restart: unless-stopped
 
   tandoor:
-    image: vabene1111/recipes:2.6.15@sha256:2e759dd1478a2ed119ee474e28522079fb1cfa50b3fd25cba89f6b9a67abad72
+    image: vabene1111/recipes:2.7.12@sha256:03b17d8e70b94ea940df0e2d4ce39eacf25f89e8e1d15faeab44d69db6aea2d4
     container_name: tandoor
     hostname: tandoor
     ports: 
