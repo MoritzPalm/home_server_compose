@@ -256,10 +256,11 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  overseerr:
-    image: sctx/overseerr:1.35.0@sha256:6197516c9d7b58ccf113455e32aafb94df5d91995fe50e8c2cae6ba6c7c7b7de
-    container_name: overseerr
-    user: "1000:1000"
+  seerr:
+    image: ghcr.io/seerr-team/seerr:v3.0.1@sha256:1b5fc1ea825631d9d165364472663b817a4c58ef6aa1013f58d82c1570d7c866
+    container_name: seerr
+    # The image has no init process and runs as node (1000:1000).
+    init: true
     depends_on:
       gluetun:
         condition: service_healthy
@@ -274,6 +275,7 @@ services:
     cap_drop:
       - ALL
     volumes:
+      # Host dir keeps the Overseerr name; Seerr migrates its config in place.
       - ${CONFIG_PATH}/overseerr:/app/config
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5055/api/v1/status"]
@@ -288,16 +290,16 @@ services:
       - external
     labels:
       - "homepage.group=Requests"
-      - "homepage.name=Overseerr"
-      - "homepage.icon=overseerr"
-      - "homepage.href=https://${HOST_OVERSEERR}"
+      - "homepage.name=Seerr"
+      - "homepage.icon=seerr"
+      - "homepage.href=https://${HOST_SEERR}"
       - "homepage.description=Media requests"
       - "traefik.enable=true"
       - "traefik.docker.network=external"
-      - "traefik.http.routers.overseerr.rule=Host(`${HOST_OVERSEERR}`)"
-      - "traefik.http.routers.overseerr.entrypoints=tunnel"
-      - "traefik.http.routers.overseerr.middlewares=chain-public@file"
-      - "traefik.http.services.overseerr.loadbalancer.server.port=5055"
+      - "traefik.http.routers.seerr.rule=Host(`${HOST_SEERR}`)"
+      - "traefik.http.routers.seerr.entrypoints=tunnel"
+      - "traefik.http.routers.seerr.middlewares=chain-public@file"
+      - "traefik.http.services.seerr.loadbalancer.server.port=5055"
 
 
   bazarr:
